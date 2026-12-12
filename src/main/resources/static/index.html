@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kuku音乐网站</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f0f9;color:#282238;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1080px,100% - 32px);margin:34px auto}h1{margin:0 0 12px;font-size:clamp(32px,7vw,52px);letter-spacing:-.04em}
+h2{margin:0 0 12px;font-size:21px}section,article{background:white;border:1px solid #e0d7eb;border-radius:12px;margin:12px 0;padding:16px}
+article{background:#faf8fe}.actions,nav,form{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+label{display:grid;gap:4px}input,button,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #af9ebf;border-radius:7px;padding:7px 10px}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button[aria-current=true],.primary{background:#52358c;color:white;border-color:#52358c}
+audio{width:min(100%,500px)}p[role=status]{min-height:24px}.error{color:#9e2341}.muted{color:#625571}pre{white-space:pre-wrap;font:inherit}
+[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+  <h1>kuku音乐网站</h1>
+  <label>互动昵称<input v-model.trim="listener" maxlength="80" placeholder="用于收藏和评论" @change="run(loadFavorites)"></label>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <nav aria-label="频道">
+    <button v-for="(label,key) in tabs" :key="key" :aria-current="String(tab===key)" @click="switchTab(key)" :disabled="busy">{{label}}</button>
+  </nav>
+  <section v-if="current">
+    <h2>正在播放 · {{current.title}}</h2>
+    <p>{{current.artist_name}} · {{current.album_title}}</p>
+    <audio ref="player" :key="current.id" :src="current.audio_url" controls preload="none" @playing="countPlay" @error="audioError"></audio>
+  </section>
+  <section v-if="module">
+    <h2>{{editing?'编辑':'添加'}}{{module.label}}</h2>
+    <form @submit.prevent="save">
+      <label v-for="field in module.fields" :key="field.key">{{field.label}}
+        <select v-if="field.ref" v-model="draft[field.key]" required>
+          <option value="" disabled>请选择</option>
+          <option v-for="option in data[field.ref]" :key="option.id" :value="option.id">{{caption(field.ref,option)}}</option>
+        </select>
+        <textarea v-else-if="field.long" v-model.trim="draft[field.key]" maxlength="1000" required></textarea>
+        <input v-else v-model.trim="draft[field.key]" :type="field.type||'text'" :maxlength="field.max||150"
+          :placeholder="field.key==='audio_url'?'音频直链或 /demo.wav':''" required>
+      </label>
+      <button class="primary" :disabled="busy">{{editing?'保存':'添加'}}</button>
+      <button v-if="editing" type="button" :disabled="busy" @click="reset">取消</button>
+    </form>
+  </section>
+  <section v-if="module && tab!=='songs'">
+    <h2>{{module.label}}列表</h2>
+    <p v-if="!data[tab].length">暂无记录</p>
+    <article v-for="row in data[tab]" :key="row.id">
+      <strong>{{row.name||row.title}}</strong>
+      <pre v-for="field in module.fields.filter(f=>!['name','title'].includes(f.key))" :key="field.key">{{field.label}} {{format(row,field)}}</pre>
+      <div class="actions">
+        <button :disabled="busy" @click="edit(row)">编辑</button><button :disabled="busy" @click="remove(row)">删除</button>
+        <button v-if="tab==='playlists'" :disabled="busy" @click="openPlaylist(row)">打开歌单</button>
+        <button v-if="tab==='artists'||tab==='albums'||tab==='categories'" :disabled="busy" @click="findSongs(row)">查看歌曲</button>
+      </div>
+    </article>
+  </section>
+  <section v-if="tab==='playlists' && selected">
+    <h2>{{selected.title}} · 歌单歌曲</h2>
+    <form @submit.prevent="addTrack">
+      <label>添加歌曲<select v-model="track" required>
+        <option value="" disabled>请选择</option>
+        <option v-for="row in data.songs" :key="row.id" :value="row.id">{{row.title}} · {{row.artist_name}}</option></select></label>
+      <button :disabled="busy">加入歌单</button>
+    </form>
+  </section>
+  <section v-if="['songs','charts','favorites'].includes(tab)||(tab==='playlists'&&selected)">
+    <h2>{{tab==='playlists'?'播放列表':tabs[tab]}}</h2>
+    <div v-if="tab==='songs'" class="actions">
+      <label>搜索歌曲、作者或专辑<input v-model.trim="filter" type="search"></label>
+      <label>分类<select v-model="category"><option value="">全部分类</option>
+        <option v-for="row in data.categories" :key="row.id" :value="row.id">{{row.name}}</option></select></label>
+    </div>
+    <p v-if="tab==='favorites'&&!listener">请先填写互动昵称。</p>
+    <p v-else-if="!tracks.length">暂无歌曲</p>
+    <article v-for="(song,index) in tracks" :key="song.id">
+      <strong>{{tab==='charts'?index+1+' · ':''}}{{song.title}}</strong>
+      <p class="muted">{{song.artist_name}} · {{song.album_title}} · {{song.category_name}} · 播放 {{song.plays}} 次</p>
+      <div class="actions">
+        <button class="primary" :disabled="busy" @click="play(song)">播放</button>
+        <button :disabled="busy" @click="toggleFavorite(song)">{{favorites.some(row=>row.id===song.id)?'取消收藏':'收藏'}}</button>
+        <button :disabled="busy" @click="run(()=>loadComments(song))">查看评论</button>
+        <button :disabled="busy" @click="comment(song)">发表评论</button>
+        <button v-if="tab==='songs'" :disabled="busy" @click="edit(song)">编辑</button>
+        <button v-if="tab==='songs'" :disabled="busy" @click="remove(song)">删除</button>
+        <button v-if="tab==='playlists'" :disabled="busy" @click="removeTrack(song)">移出歌单</button>
+      </div>
+      <p v-for="reply in comments[song.id]" :key="reply.id">{{reply.listener}}：{{reply.content}}</p>
+    </article>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const f=(key,label,props={})=>({key,label,...props});
+const modules={
+  categories:{label:'歌曲分类',fields:[f('name','分类名称',{max:120})]},
+  artists:{label:'歌手',fields:[f('name','歌手名称',{max:120}),f('bio','简介',{long:true})]},
+  albums:{label:'专辑',fields:[f('artist_id','歌手',{ref:'artists'}),f('title','专辑名称'),f('released_on','发行日期',{type:'date'})]},
+  songs:{label:'歌曲',fields:[f('category_id','分类',{ref:'categories'}),f('album_id','专辑',{ref:'albums'}),f('title','歌曲名称'),f('audio_url','音频地址',{max:1000})]},
+  playlists:{label:'歌单',fields:[f('title','歌单名称'),f('owner','创建人昵称',{max:80}),f('description','说明',{long:true})]},
+};
+Vue.createApp({
+  data:()=>({modules,tabs:{songs:'歌曲库',categories:'歌曲分类',artists:'歌手管理',albums:'专辑管理',playlists:'歌单管理',favorites:'我的收藏',charts:'热门榜单'},
+    data:Object.fromEntries(Object.keys(modules).map(key=>[key,[]])),tab:'songs',listener:'',draft:{},editing:null,selected:null,
+    playlist:[],track:'',charts:[],favorites:[],comments:{},category:'',filter:'',current:null,counted:false,busy:false,failed:false,message:''}),
+  computed:{
+    module(){return this.modules[this.tab];},
+    tracks(){
+      if(this.tab==='songs')return this.data.songs.filter(song=>(!this.category||song.category_id===this.category)&&
+        [song.title,song.artist_name,song.album_title].some(value=>value.toLowerCase().includes(this.filter.toLowerCase())));
+      return this.tab==='playlists'?this.playlist:this.tab==='favorites'?this.favorites:this.charts;
+    },
+  },
+  mounted(){this.reset();this.run(this.load);},
+  methods:{
+    async api(path,method='GET',body){
+      const response=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!response.ok){const issue=await response.json().catch(()=>({}));throw Error(issue.error||'请求失败（HTTP '+response.status+'）');}
+      if(method==='GET')return response.json();
+    },
+    async run(action){
+      if(this.busy)return;
+      this.busy=true;this.message='';this.failed=false;
+      try{await action();}catch(e){this.message=e.message;this.failed=true;}finally{this.busy=false;}
+    },
+    async load(){
+      const keys=Object.keys(modules);
+      const rows=await Promise.all(keys.map(key=>this.api(key)));
+      keys.forEach((key,index)=>this.data[key]=rows[index]);
+      if(this.selected){
+        this.selected=this.data.playlists.find(row=>row.id===this.selected.id)||null;
+        await this.loadPlaylist();
+      }
+      await this.loadFavorites();
+      this.charts=await this.api('charts');
+    },
+    async loadFavorites(){const name=this.listener;this.favorites=name?await this.api('favorites?listener='+encodeURIComponent(name)):[];},
+    async loadPlaylist(){this.playlist=this.selected?await this.api('playlists/'+this.selected.id+'/songs'):[];},
+    reset(){
+      this.editing=null;this.draft=Object.fromEntries((this.module?.fields||[]).map(field=>
+        [field.key,field.key==='owner'?this.listener:field.key==='audio_url'?'/demo.wav':'']));
+    },
+    switchTab(key){this.tab=key;this.filter='';this.category='';this.selected=null;this.track='';this.message='';this.reset();},
+    caption(key,row){
+      if(key==='albums')return row.title+' · '+(this.data.artists.find(a=>a.id===row.artist_id)?.name||'');
+      return row.name||row.title;
+    },
+    format(row,field){
+      if(!field.ref)return row[field.key];
+      const record=this.data[field.ref].find(value=>value.id===row[field.key]);
+      return record?this.caption(field.ref,record):row[field.key];
+    },
+    edit(row){this.editing=row.id;this.draft=Object.fromEntries(this.module.fields.map(field=>[field.key,row[field.key]]));},
+    save(){return this.run(async()=>{await this.api(this.tab+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',this.draft);this.reset();await this.load();this.message='已保存';});},
+    remove(row){
+      if(!confirm('确认删除该记录？'))return;
+      return this.run(async()=>{await this.api(this.tab+'/'+row.id,'DELETE');this.reset();await this.load();this.message='已删除';});
+    },
+    findSongs(row){
+      const previous=this.tab;this.switchTab('songs');
+      if(previous==='categories')this.category=row.id;else this.filter=row.name||row.title;
+    },
+    openPlaylist(row){return this.run(async()=>{this.selected=row;this.track='';await this.loadPlaylist();});},
+    addTrack(){return this.run(async()=>{await this.api('playlists/'+this.selected.id+'/songs','POST',{songId:this.track});this.track='';await this.loadPlaylist();this.message='已加入歌单';});},
+    removeTrack(song){return this.run(async()=>{await this.api('playlists/'+this.selected.id+'/songs/'+song.id,'DELETE');await this.loadPlaylist();this.message='已移出歌单';});},
+    async play(song){
+      if(this.current?.id===song.id&&this.$refs.player)this.$refs.player.currentTime=0;
+      this.counted=false;this.current=song;this.message='';this.failed=false;
+      await this.$nextTick();
+      try{await this.$refs.player.play();}catch{this.audioError();}
+    },
+    audioError(){this.failed=true;this.message='无法播放该音频，请检查链接或尝试内置演示音频。';},
+    async countPlay(){
+      if(this.counted||!this.current)return;
+      this.counted=true;
+      const id=this.current.id;
+      try{
+        await this.api('songs/'+id+'/play','POST');
+        const lists=await Promise.all([this.api('songs'),this.api('charts')]);
+        [this.data.songs,this.charts]=lists;
+        await this.loadFavorites();if(this.selected)await this.loadPlaylist();
+      }catch(e){this.failed=true;this.message=e.message;}
+    },
+    needListener(){if(!this.listener)throw Error('请先填写互动昵称');},
+    toggleFavorite(song){return this.run(async()=>{
+      this.needListener();const saved=!this.favorites.some(row=>row.id===song.id);
+      await this.api('songs/'+song.id+'/favorite?'+new URLSearchParams({listener:this.listener,saved}),'PUT');
+      await this.loadFavorites();this.message=saved?'已收藏':'已取消收藏';
+    });},
+    async loadComments(song){this.comments[song.id]=await this.api('songs/'+song.id+'/comments');},
+    comment(song){return this.run(async()=>{
+      this.needListener();const content=prompt('填写评论');
+      if(!content?.trim())return;
+      await this.api('songs/'+song.id+'/comments','POST',{listener:this.listener,content});await this.loadComments(song);this.message='评论已发布';
+    });},
+  },
+}).mount('#app');
+</script>
+</html>
